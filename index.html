@@ -1,0 +1,760 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Marble Rush">
+<title>Marble Rush – live gift race</title>
+<meta name="claude:search" content="Marble Rush is a marble race game for live streams: viewers send gifts to join as a racing ball, and bigger gifts make their ball faster. Marbles roll down zig-zag neon ramps and bounce through a Plinko-style peg field with bumpers and a spinner, with mystery boxes, then a winner celebration and a leaderboard of most wins and top gifters. Demo mode simulates viewers so you can try it on a phone.">
+<style>
+  html,body{margin:0;height:100%;background:#0b0820;overflow:hidden;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#fff}
+  body.obs{background:transparent}
+  #wrap{position:absolute;left:0;right:0;top:0;bottom:0;display:flex;align-items:center;justify-content:center}
+  canvas{display:block;touch-action:manipulation}
+  #panel{position:fixed;left:6px;right:6px;bottom:6px;max-width:560px;margin:0 auto;background:rgba(20,16,48,.94);border:1px solid #4b3f9a;border-radius:14px;padding:8px;box-shadow:0 8px 30px rgba(0,0,0,.5);font-size:14px;z-index:5}
+  #panel.hidden{display:none}
+  #panel h3{margin:0 0 6px;font-size:14px;color:#c9b8ff;display:flex;justify-content:space-between;align-items:center}
+  #panel .row{display:flex;flex-wrap:wrap;gap:5px;margin:5px 0}
+  #panel button{flex:1 1 auto;background:#3a2f86;color:#fff;border:0;border-radius:10px;padding:7px 4px;font-size:13px;font-weight:600;cursor:pointer}
+  #panel button:active{transform:scale(.96)}
+  #panel button.on{background:#19a463}
+  #panel button.warn{background:#7a2a3a}
+  #panel input{flex:1 1 120px;background:#0e0b26;border:1px solid #4b3f9a;color:#fff;border-radius:8px;padding:8px;font-size:14px;min-width:0}
+  #panel small{color:#a99de0}
+  #gear{position:fixed;right:8px;top:8px;width:40px;height:40px;border-radius:50%;background:rgba(40,30,100,.8);border:1px solid #6b5cc9;color:#fff;font-size:20px;z-index:6;cursor:pointer}
+  body.obs #gear{opacity:0}
+  body.obs #gear:hover{opacity:1}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c"></canvas></div>
+<button id="gear" title="Control panel (H)">⚙️</button>
+<div id="panel">
+  <h3><span id="pTitle">Demo mode – this is how it looks live</span><button id="pClose" style="flex:0 0 auto;padding:4px 10px">✕</button></h3>
+  <div class="row" id="giftBtns"></div>
+  <div class="row">
+    <button data-act="like">❤️ Like</button>
+    <button data-act="chat">💬 Comment</button>
+    <button data-act="follow">➕ Follow</button>
+  </div>
+  <div class="row">
+    <button id="autoBtn" class="on">🤖 Auto viewers: ON</button>
+    <button id="soundBtn">🔇 Sound: OFF</button>
+  </div>
+  <div class="row">
+    <input id="simName" placeholder="Viewer name (e.g. Kate)" value="">
+    <button id="skipBtn">⏭ Next</button>
+    <button id="resetBtn" class="warn">🗑 Reset board</button>
+  </div>
+  <div class="row">
+    <input id="ttUser" placeholder="Your TikTok username" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <button id="goLive">🔴 Connect LIVE</button>
+  </div>
+  <small id="connInfo">Demo mode: viewers are simulated. Tap a gift to join the race yourself!</small>
+</div>
+<script>
+(() => {
+'use strict';
+// ---------------- Settings (URL parameters) ----------------
+const Q = new URLSearchParams(location.search);
+const TT_USER = (Q.get('user') || '').replace(/^@/, '').trim();
+const LIVE = !!TT_USER || Q.has('ws');
+const WS_URL = Q.get('ws') || ((location.protocol === 'https:' ? 'wss://' : 'ws://') + (location.host || 'localhost:8787') + '/ws?user=' + encodeURIComponent(TT_USER));
+const OBS = Q.has('obs') || LIVE;
+const CFG = {
+  lobby: +(Q.get('lobby') || 25),        // seconds of waiting/joining before each race
+  minRacers: +(Q.get('min') || 4),       // fill with bots up to this many
+  maxRacers: Math.min(36, +(Q.get('max') || 36)),
+  winShow: +(Q.get('win') || 8),         // seconds of winner celebration
+  raceMax: 60,                           // hard limit for a race
+  chatJoins: Q.get('chat') !== '0',      // a comment lets you join for free
+  title: Q.get('title') || 'MARBLE RUSH',
+};
+const LANG = (Q.get('lang') || 'en').toLowerCase() === 'hu' ? 'hu' : 'en';
+const T = {
+  hu: {
+    lobby:'BESZÁLLÁS', race:'FUTAM', winner:'GYŐZTES', sec:'mp',
+    ticker:'🎁 Ajándék = beszállsz a következő futamba  •  💎 Minél nagyobb az ajándék, annál gyorsabb a golyód  •  🚀 Futam közben küldött ajándék = TURBÓ  •  ❤️ Lájk = kis gyorsítás  •  💬 Komment = ingyen beszállás  •  ❓ A kérdőjeles doboz szerencse vagy balszerencse!  •  ',
+    joinNow:'Küldj ajándékot és beszállsz!', joinSub:'Nagyobb ajándék = gyorsabb golyó', racers:'versenyző',
+    noRacers:'Még senki sincs bent… légy te az első! 🌹',
+    wins:'🏆 LEGTÖBB GYŐZELEM', gifters:'💎 TOP AJÁNDÉKOZÓK', empty:'még üres',
+    won:'nyerte a futamot!', totalWins:'Összes győzelme', turbo:'TURBÓ!', spin:'MEGPÖRDÜLT!', lucky:'SZERENCSE!',
+    joined:'beszállt', boost:'gyorsított', nextRound:'a következő futamban indul', round:'futam', bot:'Bot',
+    starting:'RAJT!', place:['1.','2.','3.'], power:'erő', live:'ÉLŐ', demo:'PRÓBA',
+  },
+  en: {
+    lobby:'JOIN NOW', race:'RACE', winner:'WINNER', sec:'s',
+    ticker:'🎁 Send a gift = join the next race  •  💎 Bigger gift = faster marble  •  🚀 Gift during the race = TURBO  •  ❤️ Like = small boost  •  💬 Comment = join for free  •  ❓ Mystery boxes: lucky or unlucky!  •  ',
+    joinNow:'Send a gift to join!', joinSub:'Bigger gift = faster marble', racers:'racers',
+    noRacers:'Nobody yet… be the first! 🌹',
+    wins:'🏆 MOST WINS', gifters:'💎 TOP GIFTERS', empty:'empty',
+    won:'wins the race!', totalWins:'Total wins', turbo:'TURBO!', spin:'SPUN OUT!', lucky:'LUCKY!',
+    joined:'joined', boost:'boosted', nextRound:'joins the next race', round:'race', bot:'Bot',
+    starting:'GO!', place:['1st','2nd','3rd'], power:'power', live:'LIVE', demo:'DEMO',
+  }
+}[LANG];
+if (OBS) document.body.classList.add('obs');
+
+// ---------------- Canvas ----------------
+const W = 720, H = 1280;
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+let scale = 1;
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const pn = document.getElementById('panel');
+  const ph = (pn && !pn.classList.contains('hidden')) ? pn.offsetHeight + 12 : 0;
+  const wrap = document.getElementById('wrap'); wrap.style.bottom = ph + 'px';
+  scale = Math.min(innerWidth / W, (innerHeight - ph) / H);
+  cv.style.width = (W * scale) + 'px'; cv.style.height = (H * scale) + 'px';
+  cv.width = Math.round(W * scale * dpr); cv.height = Math.round(H * scale * dpr);
+  ctx.setTransform(scale * dpr, 0, 0, scale * dpr, 0, 0);
+}
+addEventListener('resize', resize);
+
+// ---------------- Course (physics marble run) ----------------
+// Zig-zag ramps at the top, a bouncy peg field in the middle (pegs, bumpers, spinner), zig-zag ramps to the finish.
+const WALL_L = 30, WALL_R = 690, BALL_R = 11, G = 1400;
+const RAMPS = [ // [x1,y1,x2,y2], first point is the high end
+  [40, 212, 595, 257],
+  [680, 302, 125, 347],
+  [40, 392, 470, 427],
+  [680, 775, 125, 820],
+  [40, 865, 595, 910],
+  [680, 955, 125, 1000],
+];
+const SEGS = RAMPS.map(([ax, ay, bx, by], i) => ({ ax, ay, bx, by, h: 4, e: 0.2, ramp: true, dir: Math.sign(bx - ax), i }));
+SEGS.push({ ax: WALL_L, ay: 120, bx: WALL_L, by: 1062, h: 3, e: 0.35 }, { ax: WALL_R, ay: 120, bx: WALL_R, by: 1062, h: 3, e: 0.35 });
+SEGS.push({ ax: WALL_L, ay: 1058, bx: 150, by: 1058, h: 3, e: 0.1 }, { ax: 150, ay: 1012, bx: 150, by: 1058, h: 3, e: 0.2 });
+const GATE = { ax: 332, ay: 140, bx: 332, by: 234, h: 4, e: 0.1 };
+let gateOpen = false;
+function rampY(i, x) { const [x1, y1, x2, y2] = RAMPS[i]; return y1 + (y2 - y1) * (x - x1) / (x2 - x1); }
+const BUMPERS = [{ x: 168, y: 615, r: 22, flash: 0 }, { x: 556, y: 668, r: 22, flash: 0 }];
+const SPIN = { x: 360, y: 600, L: 72, w: 2.4, a: 0 };
+const PEGS = [];
+for (let row = 0; row < 7; row++) {
+  const y = 482 + row * 40, off = row % 2 ? 32 : 0;
+  for (let x = 66 + off; x <= 656; x += 64) {
+    if (BUMPERS.some(b => Math.hypot(x - b.x, y - b.y) < 44)) continue;
+    if (Math.hypot(x - SPIN.x, y - SPIN.y) < SPIN.L + 16) continue;
+    PEGS.push({ x, y, r: 5, flash: 0 });
+  }
+}
+const BOXES = [{ i: 1, x: 400 }, { i: 4, x: 330 }].map(b => ({ ...b, y: rampY(b.i, b.x) - 16 }));
+const FINISH_X = 150, FINISH_Y = 930;
+function progress(b) {
+  if (b.finished) return 1e6 - b.place;
+  let L = 0; while (L < 6 && b.y > rampY(L, b.x) + 2) L++;
+  return L * 1000 + [b.x, 690 - b.x, b.x, b.y, b.x, 690 - b.x, 999][L];
+}
+
+// ---------------- Persistent leaderboard ----------------
+const STORE = 'golyofutam_v1';
+let DB = { players: {}, rounds: 0 };
+try { DB = JSON.parse(localStorage.getItem(STORE)) || DB; } catch (e) {}
+DB.players = DB.players || {};
+function save() { try { localStorage.setItem(STORE, JSON.stringify(DB)); } catch (e) {} }
+function pRec(id, name, avatar) {
+  const p = DB.players[id] || (DB.players[id] = { name, wins: 0, coins: 0, races: 0 });
+  if (name) p.name = name; if (avatar) p.avatar = avatar;
+  return p;
+}
+
+// ---------------- Game state ----------------
+const COLORS = ['#ff4d6d','#ffb703','#06d6a0','#4cc9f0','#b388ff','#ff8fab','#90be6d','#f9844a','#00bbf9','#f15bb5','#fee440','#9b5de5','#00f5d4','#ef476f','#8ecae6','#ffd166'];
+let phase = 'lobby', phaseT = 0, roundNo = (DB.rounds || 0) + 1;
+let racers = [];          // current round racers
+let queued = new Map();   // joined during race -> next round
+let finishOrder = [], winner = null;
+const floaters = [], confetti = [], feed = [];
+let banner = null;
+const imgCache = {};
+function avatarImg(url) {
+  if (!url) return null;
+  if (!imgCache[url]) { const im = new Image(); im.crossOrigin = 'anonymous'; im.referrerPolicy = 'no-referrer'; im.src = url; imgCache[url] = im; }
+  const im = imgCache[url]; return im.complete && im.naturalWidth ? im : null;
+}
+function hash(str) { let h = 0; for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) | 0; return Math.abs(h); }
+function speedMult(power) { return Math.min(2.3, 1 + 0.34 * Math.log10(1 + power)); }
+function makeRacer(id, name, avatar, bot) {
+  const r = {
+    id, name: (name || id || '?').slice(0, 18), avatar, bot: !!bot,
+    color: bot ? '#8a8aa8' : COLORS[hash(id) % COLORS.length],
+    power: 0, x: 0, y: 0, vx: 0, vy: 0, rot: 0, ground: 0, gdir: 1,
+    turbo: 0, turboT: 0, spinT: 0, stillT: 0, boxes: 0, finished: 0, place: 0, gone: false, glow: 0,
+  };
+  spawnInPen(r); return r;
+}
+function spawnInPen(r) { r.x = 50 + Math.random() * 270; r.y = 186 + Math.random() * 8; r.vx = (Math.random() - .5) * 60; r.vy = 0; r.gone = false; }
+function findRacer(id) { return racers.find(r => r.id === id); }
+function layoutQueue() {}
+
+// ---------------- Events (gift / like / chat / follow) ----------------
+function addFeed(txt, color) { feed.unshift({ txt, color: color || '#fff', t: 0 }); if (feed.length > 6) feed.pop(); }
+function floater(r, txt, color) { floaters.push({ x: Math.max(60, Math.min(W - 60, r.x)), y: r.y - 24, txt, color, t: 0 }); }
+function onGift(id, name, avatar, coins, giftName) {
+  coins = Math.max(1, coins | 0);
+  const rec = pRec(id, name, avatar); rec.coins += coins; save();
+  sfx('gift');
+  if (phase === 'race') {
+    const r = findRacer(id);
+    if (r && !r.finished) {
+      r.power += coins;
+      r.turbo = Math.min(1.4, 0.5 + 0.25 * Math.log10(1 + coins)); r.turboT = 2.6; r.glow = 1;
+      const d = Math.sign(r.vx) || r.gdir || 1; r.vx += d * (120 + 60 * r.turbo); r.spinT = 0;
+      floater(r, '🚀 ' + T.turbo, '#ffd166');
+      banner = { txt: name + ' ' + T.turbo + ' 🚀', t: 0, color: '#ffd166' };
+    } else {
+      const q = queued.get(id) || { id, name, avatar, power: 0 };
+      q.power += coins; queued.set(id, q);
+      addFeed('🎁 ' + name + ' – ' + T.nextRound, '#9fe6ff');
+    }
+  } else {
+    let r = findRacer(id);
+    if (!r) { if (racers.length >= CFG.maxRacers) dropWeakest(); r = makeRacer(id, name, avatar); racers.push(r); }
+    r.power += coins; r.glow = 1;
+    addFeed('🎁 ' + name + ' +' + coins + '💎 ' + (giftName ? '(' + giftName + ')' : ''), '#ffd166');
+  }
+}
+function dropWeakest() {
+  const w = racers.filter(r => r.bot)[0] || [...racers].sort((a, b) => a.power - b.power)[0];
+  if (w) racers = racers.filter(r => r !== w);
+}
+function onLike(id, name, avatar, count) {
+  const r = findRacer(id);
+  if (!r) return;
+  r.power += 0.15 * Math.min(count || 1, 30); r.glow = Math.max(r.glow, 0.4);
+  if (phase === 'race' && !r.finished) { r.turbo = Math.max(r.turbo, 0.3); r.turboT = Math.max(r.turboT, 0.7); floater(r, '❤️', '#ff8fab'); }
+}
+function onChat(id, name, avatar) {
+  if (!CFG.chatJoins || phase === 'race') return;
+  if (findRacer(id) || racers.filter(r => !r.bot).length >= CFG.maxRacers) return;
+  if (racers.length >= CFG.maxRacers) dropWeakest();
+  racers.push(makeRacer(id, name, avatar));
+  addFeed('💬 ' + name + ' ' + T.joined, '#c9b8ff');
+}
+function onFollow(id, name, avatar) {
+  pRec(id, name, avatar);
+  if (phase !== 'race') { if (!findRacer(id)) onChat(id, name, avatar); const r = findRacer(id); if (r) r.power += 3; }
+  addFeed('➕ ' + name, '#06d6a0');
+}
+
+// ---------------- Phases ----------------
+function startLobby() {
+  phase = 'lobby'; phaseT = 0; finishOrder = []; winner = null; gateOpen = false;
+  racers = [];
+  for (const q of queued.values()) { const r = makeRacer(q.id, q.name, q.avatar); r.power = q.power; racers.push(r); }
+  queued.clear();
+}
+const BOT_NAMES = LANG === 'hu' ? ['Gurul Gábor','Pörgő Panni','Villám Vili','Kavics Kati','Golyó Gyuri','Csiga Csabi','Turbó Tímea','Szikra Sári'] : ['Rolling Rob','Speedy Sue','Pebble Pete','Zippy Zoe','Lucky Lou','Turbo Tim','Spark Sam','Bouncy Bea'];
+function startRace() {
+  let i = 0;
+  while (racers.length < CFG.minRacers) {
+    const b = makeRacer('bot_' + i, '🤖 ' + BOT_NAMES[(roundNo + i) % 8], null, true); i++;
+    b.power = Math.random() * 3; racers.push(b);
+  }
+  // line up behind the gate: strongest gifts at the front
+  [...racers].sort((a, b) => b.power - a.power).forEach((r, k) => {
+    const col = k % 12, row = Math.floor(k / 12);
+    r.x = GATE.ax - 14 - col * 23.4; r.y = rampY(0, r.x) - 16 - row * 22;
+    r.vx = r.vy = 0; r.finished = 0; r.place = 0; r.boxes = 0; r.turbo = 0; r.turboT = 0; r.spinT = 0; r.stillT = 0; r.gone = false;
+  });
+  phase = 'race'; phaseT = 0; finishOrder = []; gateOpen = true;
+  banner = { txt: T.starting, t: 0, color: '#06d6a0', big: true };
+  sfx('go');
+}
+function endRace() {
+  const rest = racers.filter(r => !r.finished).sort((a, b) => progress(b) - progress(a));
+  const all = [...finishOrder, ...rest];
+  all.forEach((r, i) => r.place = i + 1);
+  winner = all[0];
+  DB.rounds = roundNo;
+  for (const r of racers) if (!r.bot) pRec(r.id, r.name, r.avatar).races++;
+  if (winner && !winner.bot) pRec(winner.id, winner.name, winner.avatar).wins++;
+  save();
+  phase = 'win'; phaseT = 0;
+  for (let k = 0; k < 160; k++) confetti.push({ x: Math.random() * W, y: -Math.random() * 400, vx: (Math.random() - .5) * 120, vy: 120 + Math.random() * 220, c: COLORS[k % COLORS.length], r: Math.random() * 6, w: 6 + Math.random() * 6 });
+  sfx('win');
+}
+function nextPhase() {
+  if (phase === 'lobby') startRace();
+  else if (phase === 'race') endRace();
+  else { roundNo++; startLobby(); }
+}
+
+// ---------------- Physics ----------------
+function hitSeg(b, s, sv) {
+  const ex = s.bx - s.ax, ey = s.by - s.ay, l2 = ex * ex + ey * ey;
+  let t = ((b.x - s.ax) * ex + (b.y - s.ay) * ey) / l2; t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const qx = s.ax + ex * t, qy = s.ay + ey * t;
+  let dx = b.x - qx, dy = b.y - qy; const min = BALL_R + s.h, d2 = dx * dx + dy * dy;
+  if (d2 >= min * min) return false;
+  const d = Math.sqrt(d2) || 0.001; const nx = dx / d, ny = dy / d;
+  b.x += nx * (min - d); b.y += ny * (min - d);
+  let svx = 0, svy = 0; if (sv) { svx = -sv * (qy - SPIN.y); svy = sv * (qx - SPIN.x); }
+  const vn = (b.vx - svx) * nx + (b.vy - svy) * ny;
+  if (vn < 0) { b.vx -= (1 + s.e) * vn * nx; b.vy -= (1 + s.e) * vn * ny; }
+  if (ny < -0.45 && s.ramp) { b.ground = 0.08; b.gdir = s.dir; }
+  return true;
+}
+function hitCircle(b, c, e, kick) {
+  const dx = b.x - c.x, dy = b.y - c.y, min = BALL_R + c.r, d2 = dx * dx + dy * dy;
+  if (d2 >= min * min) return false;
+  const d = Math.sqrt(d2) || 0.001, nx = dx / d, ny = dy / d;
+  b.x = c.x + nx * min; b.y = c.y + ny * min;
+  const vn = b.vx * nx + b.vy * ny;
+  if (vn < 0) { b.vx -= (1 + e) * vn * nx; b.vy -= (1 + e) * vn * ny; }
+  if (kick) { b.vx += nx * kick; b.vy += ny * kick; }
+  // tiny random deflection so no two runs are alike
+  b.vx += (Math.random() - .5) * 30;
+  c.flash = 1;
+  return true;
+}
+function physicsStep(dt, t) {
+  SPIN.a += SPIN.w * dt;
+  const ca = Math.cos(SPIN.a) * SPIN.L, sa = Math.sin(SPIN.a) * SPIN.L;
+  const spinSeg = { ax: SPIN.x - ca, ay: SPIN.y - sa, bx: SPIN.x + ca, by: SPIN.y + sa, h: 5, e: 0.4 };
+  for (const b of racers) {
+    if (b.gone) continue;
+    let ax = 0, ay = G;
+    const grounded = b.ground > 0;
+    if (grounded && phase === 'race' && !b.finished) {
+      const m = speedMult(b.power);
+      ax += b.gdir * 113 * 1.25 * (m - 1);
+      if (b.turboT > 0) ax += b.gdir * 260 * b.turbo;
+    }
+    b.vx += ax * dt; b.vy += ay * dt;
+    const drag = grounded ? 0.55 : 0.12;
+    b.vx *= 1 - drag * dt; b.vy *= 1 - drag * 0.4 * dt;
+    if (b.spinT > 0) { b.vx *= 1 - 7 * dt; }
+    const sp = Math.hypot(b.vx, b.vy); if (sp > 950) { b.vx *= 950 / sp; b.vy *= 950 / sp; }
+    b.x += b.vx * dt; b.y += b.vy * dt;
+    b.ground -= dt;
+    for (const s of SEGS) hitSeg(b, s);
+    if (!gateOpen) hitSeg(b, GATE);
+    if (b.y > 440 && b.y < 760) {
+      hitSeg(b, spinSeg, SPIN.w);
+      for (const p of PEGS) if (Math.abs(p.y - b.y) < 18) hitCircle(b, p, 0.5, 0);
+      for (const u of BUMPERS) hitCircle(b, u, 0.9, 90);
+    }
+    if (b.x < WALL_L + BALL_R) { b.x = WALL_L + BALL_R; b.vx = Math.abs(b.vx) * 0.3; }
+    if (b.x > WALL_R - BALL_R) { b.x = WALL_R - BALL_R; b.vx = -Math.abs(b.vx) * 0.3; }
+    if (b.y < 120) { b.y = 120; b.vy = Math.abs(b.vy) * 0.3; }
+    b.rot += b.vx * dt / BALL_R;
+    if (b.y > 1075) b.gone = true;
+  }
+  // marble vs marble
+  for (let i = 0; i < racers.length; i++) {
+    const a = racers[i]; if (a.gone) continue;
+    for (let j = i + 1; j < racers.length; j++) {
+      const b = racers[j]; if (b.gone) continue;
+      const dx = b.x - a.x, dy = b.y - a.y, d2 = dx * dx + dy * dy, min = BALL_R * 2;
+      if (d2 >= min * min || d2 < 1e-6) continue;
+      const d = Math.sqrt(d2), nx = dx / d, ny = dy / d, ov = (min - d) / 2;
+      a.x -= nx * ov; a.y -= ny * ov; b.x += nx * ov; b.y += ny * ov;
+      const rel = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+      if (rel < 0) { const j2 = -(1 + 0.35) * rel / 2; a.vx -= j2 * nx; a.vy -= j2 * ny; b.vx += j2 * nx; b.vy += j2 * ny; }
+      if (ny > 0.5) { a.ground = Math.max(a.ground, 0.03); } else if (ny < -0.5) { b.ground = Math.max(b.ground, 0.03); }
+    }
+  }
+}
+
+// ---------------- Update ----------------
+function update(dt) {
+  phaseT += dt;
+  const n = Math.max(1, Math.ceil(dt / 0.004)), h = dt / n;
+  for (let k = 0; k < n; k++) physicsStep(h, phaseT);
+  if (phase === 'lobby') {
+    if (phaseT >= CFG.lobby) startRace();
+    if (phaseT > CFG.lobby - 3.5 && Math.floor(phaseT) !== Math.floor(phaseT - dt) && phaseT < CFG.lobby) sfx('tick');
+  } else if (phase === 'race') {
+    const t = phaseT;
+    for (const r of racers) {
+      if (r.gone) continue;
+      if (r.turboT > 0) { r.turboT -= dt; if (r.turboT <= 0) r.turbo = 0; }
+      if (r.spinT > 0) r.spinT -= dt;
+      if (r.finished) { if (t - r.finished > 1.2) r.gone = true; continue; }
+      // mystery boxes
+      BOXES.forEach((bx, k) => {
+        if (r.boxes & (1 << k) || Math.hypot(r.x - bx.x, r.y - bx.y) > 24) return;
+        r.boxes |= 1 << k;
+        const roll = Math.random();
+        if (roll < 0.35) { r.turbo = Math.max(r.turbo, 0.8); r.turboT = 1.6; r.vx += r.gdir * 150; floater(r, '⚡ ' + T.lucky, '#06d6a0'); }
+        else if (roll < 0.55) { r.vy = -520; r.vx *= 0.5; floater(r, '🦘 BOING!', '#4cc9f0'); }
+        else if (roll > 0.82) { r.spinT = 0.9; floater(r, '🌀 ' + T.spin, '#ff4d6d'); }
+      });
+      // unstick
+      if (Math.hypot(r.vx, r.vy) < 10) { r.stillT += dt; if (r.stillT > 2) { r.vy = -300; r.vx = (Math.random() - .5) * 260; r.stillT = 0; } } else r.stillT = 0;
+      if (r.x < FINISH_X && r.y > FINISH_Y) { r.finished = t; finishOrder.push(r); r.place = finishOrder.length; if (r.place === 1) sfx('finish'); if (r.place <= 3) floater(r, ['🥇','🥈','🥉'][r.place - 1], '#fff'); }
+    }
+    const done = racers.filter(r => r.finished).length;
+    const leaderDone = finishOrder[0] ? t - finishOrder[0].finished : -1;
+    if (done === racers.length || leaderDone > 6 || (done >= 3 && leaderDone > 3) || t > CFG.raceMax) endRace();
+  } else if (phase === 'win') {
+    if (phaseT >= CFG.winShow) { roundNo++; startLobby(); }
+  }
+  for (const r of racers) r.glow = Math.max(0, r.glow - dt * 0.6);
+  for (const p of PEGS) p.flash = Math.max(0, p.flash - dt * 4);
+  for (const u of BUMPERS) u.flash = Math.max(0, u.flash - dt * 3);
+  for (let i = floaters.length - 1; i >= 0; i--) { const f = floaters[i]; f.t += dt; f.y -= dt * 40; if (f.t > 1.6) floaters.splice(i, 1); }
+  for (let i = confetti.length - 1; i >= 0; i--) { const c = confetti[i]; c.x += c.vx * dt; c.y += c.vy * dt; c.r += dt * 6; if (c.y > H + 20) confetti.splice(i, 1); }
+  for (const f of feed) f.t += dt;
+  while (feed.length && feed[feed.length - 1].t > 12) feed.pop();
+  if (banner) { banner.t += dt; if (banner.t > 2.2) banner = null; }
+}
+// ---------------- Drawing ----------------
+function rr(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+function text(t, x, y, size, color, align, weight, maxW) {
+  ctx.font = (weight || 800) + ' ' + size + 'px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
+  ctx.fillStyle = color || '#fff'; ctx.textAlign = align || 'left'; ctx.textBaseline = 'middle';
+  if (maxW) ctx.fillText(t, x, y, maxW); else ctx.fillText(t, x, y);
+}
+function outlined(t, x, y, size, color, align, maxW) {
+  ctx.font = '900 ' + size + 'px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
+  ctx.textAlign = align || 'center'; ctx.textBaseline = 'middle';
+  ctx.lineWidth = Math.max(3, size / 6); ctx.strokeStyle = 'rgba(0,0,0,.75)'; ctx.lineJoin = 'round';
+  if (maxW) { ctx.strokeText(t, x, y, maxW); ctx.fillStyle = color; ctx.fillText(t, x, y, maxW); }
+  else { ctx.strokeText(t, x, y); ctx.fillStyle = color; ctx.fillText(t, x, y); }
+}
+let bgGrad = null;
+function drawBackground(time) {
+  if (OBS && Q.get('bg') === '0') { ctx.clearRect(0, 0, W, H); return; }
+  if (!bgGrad) { bgGrad = ctx.createLinearGradient(0, 0, 0, H); bgGrad.addColorStop(0, '#1a1046'); bgGrad.addColorStop(.5, '#0f0b2e'); bgGrad.addColorStop(1, '#1b0d35'); }
+  ctx.fillStyle = bgGrad; ctx.fillRect(0, 0, W, H);
+  ctx.globalAlpha = 0.5;
+  for (let i = 0; i < 40; i++) { const x = (hash('s' + i) % W), y = (hash('y' + i) % H); const tw = 0.5 + 0.5 * Math.sin(time * 1.5 + i); ctx.fillStyle = 'rgba(255,255,255,' + (0.15 + 0.35 * tw) + ')'; ctx.fillRect(x, y, 2, 2); }
+  ctx.globalAlpha = 1;
+}
+function line(ax, ay, bx, by, w, c) { ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.lineWidth = w; ctx.strokeStyle = c; ctx.lineCap = 'round'; ctx.stroke(); }
+function drawTrack(time) {
+  // side rails
+  line(WALL_L, 190, WALL_L, 1058, 4, 'rgba(120,100,255,.35)'); line(WALL_R, 190, WALL_R, 1058, 4, 'rgba(120,100,255,.35)');
+  // peg zone glow
+  const zg = ctx.createRadialGradient(360, 610, 30, 360, 610, 330); zg.addColorStop(0, 'rgba(255,77,109,.14)'); zg.addColorStop(1, 'rgba(255,77,109,0)');
+  ctx.fillStyle = zg; ctx.fillRect(WALL_L, 450, WALL_R - WALL_L, 320);
+  // ramps
+  for (const s of SEGS) if (s.ramp) { line(s.ax, s.ay, s.bx, s.by, 16, 'rgba(91,69,214,.35)'); line(s.ax, s.ay, s.bx, s.by, 9, '#6b55ee'); line(s.ax, s.ay - 2, s.bx, s.by - 2, 2, 'rgba(255,255,255,.45)'); }
+  // direction chevrons on ramps
+  ctx.fillStyle = 'rgba(200,190,255,.28)';
+  for (const s of SEGS) if (s.ramp) for (let k = 1; k < 6; k++) {
+    const f = ((k / 6) + time * 0.12 * 1) % 1, x = s.ax + (s.bx - s.ax) * f, y = s.ay + (s.by - s.ay) * f + 14;
+    ctx.save(); ctx.translate(x, y); ctx.scale(s.dir, 1); ctx.beginPath(); ctx.moveTo(-4, -4); ctx.lineTo(3, 0); ctx.lineTo(-4, 4); ctx.fill(); ctx.restore();
+  }
+  // bin floor
+  line(WALL_L, 1058, 150, 1058, 6, '#6b55ee'); line(150, 1012, 150, 1058, 6, '#6b55ee');
+  // gate
+  if (!gateOpen) { line(GATE.ax, 176, GATE.ax, GATE.by, 7, '#ff4d6d'); outlined('START', GATE.ax + 44, 196, 16, '#06d6a0'); }
+  // pegs
+  for (const p of PEGS) {
+    if (p.flash > 0) { ctx.fillStyle = `rgba(255,209,102,${p.flash * 0.6})`; ctx.beginPath(); ctx.arc(p.x, p.y, 11, 0, 7); ctx.fill(); }
+    ctx.fillStyle = p.flash > 0.3 ? '#ffd166' : '#cbbcff'; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.fill();
+  }
+  // bumpers
+  for (const u of BUMPERS) {
+    const s = 1 + u.flash * 0.18;
+    ctx.fillStyle = `rgba(255,77,109,${0.25 + u.flash * 0.4})`; ctx.beginPath(); ctx.arc(u.x, u.y, (u.r + 9) * s, 0, 7); ctx.fill();
+    ctx.fillStyle = '#ff4d6d'; ctx.beginPath(); ctx.arc(u.x, u.y, u.r * s, 0, 7); ctx.fill();
+    ctx.lineWidth = 4; ctx.strokeStyle = '#ffd1dc'; ctx.beginPath(); ctx.arc(u.x, u.y, u.r * s - 5, 0, 7); ctx.stroke();
+    text('★', u.x, u.y + 1, 18, '#fff', 'center', 900);
+  }
+  // spinner
+  const ca = Math.cos(SPIN.a) * SPIN.L, sa = Math.sin(SPIN.a) * SPIN.L;
+  line(SPIN.x - ca, SPIN.y - sa, SPIN.x + ca, SPIN.y + sa, 12, '#ffb703');
+  line(SPIN.x - ca, SPIN.y - sa, SPIN.x + ca, SPIN.y + sa, 4, '#fff3c4');
+  ctx.fillStyle = '#7a4b00'; ctx.beginPath(); ctx.arc(SPIN.x, SPIN.y, 8, 0, 7); ctx.fill();
+  // mystery boxes
+  BOXES.forEach((b, i) => {
+    const bob = Math.sin(time * 3 + i) * 2;
+    ctx.save(); ctx.translate(b.x, b.y - 4 + bob); ctx.rotate(Math.sin(time * 2 + i) * 0.15);
+    rr(-14, -14, 28, 28, 7); ctx.fillStyle = 'rgba(255,183,3,.85)'; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = '#7a4b00'; ctx.stroke();
+    text('?', 0, 1, 20, '#4a2a00', 'center', 900); ctx.restore();
+  });
+  // finish line (checkered, vertical on the last ramp)
+  const fy0 = FINISH_Y, fy1 = rampY(5, FINISH_X) - 4, n = 6, sz = (fy1 - fy0) / n;
+  for (let k = 0; k < n; k++) for (let j = 0; j < 2; j++) { ctx.fillStyle = (k + j) % 2 ? '#fff' : '#111'; ctx.fillRect(FINISH_X - 6 + j * 6, fy0 + k * sz, 6, sz); }
+  outlined('🏁 ' + (LANG === 'hu' ? 'CÉL' : 'FINISH'), FINISH_X + 6, FINISH_Y - 14, 18, '#ffd166');
+}
+function drawBall(r) {
+  if (r.gone) return;
+  const R = BALL_R;
+  if (r.turboT > 0 && r.turbo > 0) {
+    const sp = Math.hypot(r.vx, r.vy) || 1;
+    for (let k = 1; k <= 5; k++) { ctx.fillStyle = `rgba(255,${180 - k * 22},40,${0.5 - k * 0.08})`; ctx.beginPath(); ctx.arc(r.x - r.vx / sp * k * 8, r.y - r.vy / sp * k * 8, R - k, 0, 7); ctx.fill(); }
+  }
+  if (r.glow > 0) { ctx.fillStyle = `rgba(255,220,120,${r.glow * 0.5})`; ctx.beginPath(); ctx.arc(r.x, r.y, R + 7 + r.glow * 6, 0, 7); ctx.fill(); }
+  ctx.save(); ctx.translate(r.x, r.y);
+  if (r.finished) ctx.globalAlpha = Math.max(0, 1 - (phaseT - r.finished) / 1.2);
+  const im = avatarImg(r.avatar);
+  ctx.beginPath(); ctx.arc(0, 0, R, 0, 7); ctx.fillStyle = r.color; ctx.fill();
+  if (im) { ctx.save(); ctx.clip(); ctx.drawImage(im, -R, -R, R * 2, R * 2); ctx.restore(); }
+  else {
+    ctx.save(); ctx.rotate(r.spinT > 0 ? r.rot * 5 : r.rot); ctx.fillStyle = 'rgba(255,255,255,.35)'; ctx.fillRect(-R, -3, R * 2, 6); ctx.restore();
+    text(r.bot ? '🤖' : (r.name.replace(/^[@\W_]+/, '')[0] || '?').toUpperCase(), 0, 1, r.bot ? 11 : 12, '#120a2a', 'center', 900);
+  }
+  ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(0,0,0,.5)'; ctx.beginPath(); ctx.arc(0, 0, R, 0, 7); ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,.55)'; ctx.beginPath(); ctx.arc(-4, -4, 3, 0, 7); ctx.fill();
+  ctx.restore(); ctx.globalAlpha = 1;
+}
+function drawNames(list) {
+  for (const r of list) {
+    if (r.gone) continue;
+    const label = (r.place && r.place <= 3 ? ['🥇','🥈','🥉'][r.place - 1] + ' ' : '') + r.name;
+    ctx.font = '800 13px system-ui,sans-serif'; const w = Math.min(150, ctx.measureText(label).width + 12);
+    const x = Math.max(w / 2 + 4, Math.min(W - w / 2 - 4, r.x));
+    rr(x - w / 2, r.y - BALL_R - 24, w, 18, 9); ctx.fillStyle = 'rgba(10,6,30,.78)'; ctx.fill();
+    text(label, x, r.y - BALL_R - 15, 13, r.bot ? '#bbb' : '#fff', 'center', 800, w - 8);
+  }
+}
+function drawTop(time) {
+  // header
+  const g = ctx.createLinearGradient(0, 0, W, 0); g.addColorStop(0, '#ff4d6d'); g.addColorStop(.5, '#ffb703'); g.addColorStop(1, '#06d6a0');
+  outlined(CFG.title, W / 2, 46, 48, '#fff');
+  ctx.save(); ctx.globalCompositeOperation = 'source-atop'; ctx.restore();
+  rr(20, 78, W - 40, 50, 25); ctx.fillStyle = 'rgba(255,255,255,.08)'; ctx.fill();
+  let label, sub, col;
+  if (phase === 'lobby') { const left = Math.max(0, Math.ceil(CFG.lobby - phaseT)); label = T.lobby + ' • ' + left + ' ' + T.sec; col = left <= 5 ? '#ff4d6d' : '#ffd166'; sub = racers.length + ' ' + T.racers; }
+  else if (phase === 'race') { label = T.race + ' #' + roundNo; col = '#06d6a0'; sub = Math.floor(phaseT) + ' ' + T.sec; }
+  else { label = T.winner + '!'; col = '#ffd166'; sub = '#' + roundNo; }
+  text(label, 44, 103, 24, col, 'left', 900);
+  text(sub, W - 44, 103, 20, '#c9b8ff', 'right', 700);
+  // progress bar
+  const frac = phase === 'lobby' ? phaseT / CFG.lobby : phase === 'race' ? Math.min(1, finishOrder.length ? 1 : Math.max(0, ...racers.map(progress)) / 6999) : phaseT / CFG.winShow;
+  rr(20, 132, W - 40, 6, 3); ctx.fillStyle = 'rgba(255,255,255,.1)'; ctx.fill();
+  rr(20, 132, (W - 40) * Math.max(0, Math.min(1, frac)), 6, 3); ctx.fillStyle = g; ctx.fill();
+  // ticker
+  ctx.save(); rr(0, 146, W, 34, 0); ctx.clip();
+  ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.fillRect(0, 146, W, 34);
+  ctx.font = '700 17px system-ui,sans-serif'; const tw = ctx.measureText(T.ticker).width;
+  const off = -((time * 70) % tw);
+  text(T.ticker, off, 163, 17, '#e9e2ff', 'left', 700); text(T.ticker, off + tw, 163, 17, '#e9e2ff', 'left', 700);
+  ctx.restore();
+  // mode badge
+  const live = LIVE && wsOK && ttState === 'connected';
+  rr(20, 20, 76, 26, 13); ctx.fillStyle = live ? '#e11d48' : 'rgba(255,255,255,.15)'; ctx.fill();
+  text((live ? '● ' : '') + (LIVE ? (live ? T.live : '…') : T.demo), 58, 34, 14, '#fff', 'center', 900);
+
+}
+function drawLobbyPanel(time) {
+  const x = 40, y = 520, w = W - 80, h = 500;
+  rr(x, y, w, h, 24); ctx.fillStyle = 'rgba(14,9,40,.92)'; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = '#6b5cc9'; ctx.stroke();
+  const pulse = 1 + 0.04 * Math.sin(time * 5);
+  ctx.save(); ctx.translate(W / 2, y + 48); ctx.scale(pulse, pulse); outlined(T.joinNow, 0, 0, 32, '#ffd166', 'center', w - 30); ctx.restore();
+  text(T.joinSub + ' 🚀', W / 2, y + 88, 20, '#c9b8ff', 'center', 700);
+  const list = [...racers].sort((a, b) => b.power - a.power).slice(0, 8);
+  if (!list.length) text(T.noRacers, W / 2, y + 200, 22, '#fff', 'center', 700);
+  const maxP = Math.max(1, ...list.map(r => r.power));
+  list.forEach((r, i) => {
+    const ly = y + 128 + i * 36;
+    text((i + 1) + '.', x + 30, ly, 18, '#a99de0', 'left', 800);
+    ctx.beginPath(); ctx.arc(x + 70, ly, 12, 0, 7); ctx.fillStyle = r.color; ctx.fill();
+    const im = avatarImg(r.avatar); if (im) { ctx.save(); ctx.beginPath(); ctx.arc(x + 70, ly, 12, 0, 7); ctx.clip(); ctx.drawImage(im, x + 58, ly - 12, 24, 24); ctx.restore(); }
+    text(r.name, x + 92, ly, 18, '#fff', 'left', 800, 230);
+    const bw = 190, bx = x + w - bw - 30, fr = Math.min(1, Math.log10(1 + r.power) / Math.log10(1 + Math.max(maxP, 10)));
+    rr(bx, ly - 8, bw, 16, 8); ctx.fillStyle = 'rgba(255,255,255,.1)'; ctx.fill();
+    rr(bx, ly - 8, Math.max(16, bw * fr), 16, 8); ctx.fillStyle = r.power >= 100 ? '#ff4d6d' : r.power >= 10 ? '#ffb703' : '#06d6a0'; ctx.fill();
+    text('x' + speedMult(r.power).toFixed(2), bx - 8, ly, 15, '#ffd166', 'right', 800);
+  });
+  if (racers.length > 8) text('+' + (racers.length - 8) + ' …', W / 2, y + 128 + 8 * 36, 17, '#a99de0', 'center', 700);
+  // feed
+  feed.slice(0, 2).forEach((f, i) => text(f.txt, W / 2, y + h - 52 + i * 26, 16, f.color, 'center', 700, w - 30));
+}
+function drawBoards() {
+  const y = 1068, h = 196;
+  const players = Object.entries(DB.players).filter(([id]) => !id.startsWith('bot_'));
+  const byWins = players.filter(([, p]) => p.wins > 0).sort((a, b) => b[1].wins - a[1].wins).slice(0, 5);
+  const byCoins = players.filter(([, p]) => p.coins > 0).sort((a, b) => b[1].coins - a[1].coins).slice(0, 5);
+  const col = (x, title, rows, val) => {
+    rr(x, y, 330, h, 18); ctx.fillStyle = 'rgba(255,255,255,.07)'; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(160,140,255,.35)'; ctx.stroke();
+    text(title, x + 165, y + 24, 18, '#ffd166', 'center', 900);
+    if (!rows.length) text(T.empty, x + 165, y + 100, 16, '#8f85c2', 'center', 600);
+    rows.forEach(([id, p], i) => {
+      const ly = y + 56 + i * 30;
+      text(['🥇','🥈','🥉','4.','5.'][i], x + 22, ly, i < 3 ? 18 : 16, '#c9b8ff', 'left', 800);
+      text(p.name, x + 58, ly, 17, '#fff', 'left', 700, 190);
+      text(val(p), x + 312, ly, 17, '#06d6a0', 'right', 900);
+    });
+  };
+  col(22, T.wins, byWins, p => p.wins + ' 🏆');
+  col(368, T.gifters, byCoins, p => p.coins + ' 💎');
+}
+function drawWinner(time) {
+  if (!winner) return;
+  const a = Math.min(1, phaseT * 3);
+  ctx.fillStyle = `rgba(5,3,20,${0.55 * a})`; ctx.fillRect(0, 190, W, 860);
+  const s = 0.6 + 0.4 * Math.min(1, phaseT * 2.5) + 0.03 * Math.sin(time * 6);
+  ctx.save(); ctx.translate(W / 2, 470); ctx.scale(s, s);
+  // rays
+  ctx.save(); ctx.rotate(time * 0.4);
+  for (let i = 0; i < 16; i++) { ctx.rotate(Math.PI / 8); ctx.fillStyle = i % 2 ? 'rgba(255,209,102,.18)' : 'rgba(255,77,109,.12)'; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(-30, -260); ctx.lineTo(30, -260); ctx.fill(); }
+  ctx.restore();
+  ctx.beginPath(); ctx.arc(0, 0, 78, 0, 7); ctx.fillStyle = winner.color; ctx.fill(); ctx.lineWidth = 8; ctx.strokeStyle = '#ffd166'; ctx.stroke();
+  const im = avatarImg(winner.avatar);
+  if (im) { ctx.save(); ctx.beginPath(); ctx.arc(0, 0, 74, 0, 7); ctx.clip(); ctx.drawImage(im, -74, -74, 148, 148); ctx.restore(); }
+  else text(winner.bot ? '🤖' : (winner.name.replace(/^[@\W_]+/, '')[0] || '?').toUpperCase(), 0, 4, 80, '#120a2a', 'center', 900);
+  outlined('👑', 0, -105, 60, '#fff');
+  ctx.restore();
+  outlined(winner.name, W / 2, 610, 46, '#fff', 'center', W - 60);
+  outlined(T.won, W / 2, 662, 30, '#ffd166');
+  if (!winner.bot) { const p = DB.players[winner.id]; text(T.totalWins + ': ' + (p ? p.wins : 1) + ' 🏆', W / 2, 708, 24, '#c9b8ff', 'center', 800); }
+  // podium 2nd 3rd
+  const all = [...racers].filter(r => r.place).sort((a, b) => a.place - b.place).slice(0, 3);
+  all.forEach((r, i) => { if (i === 0) return; text(T.place[i] + ' ' + r.name, W / 2, 760 + (i - 1) * 40, 24, i === 1 ? '#e5e5e5' : '#e0a370', 'center', 800, W - 80); });
+}
+function drawFloaters() {
+  for (const f of floaters) { ctx.globalAlpha = Math.max(0, 1 - f.t / 1.6); outlined(f.txt, f.x, f.y, 18, f.color); }
+  ctx.globalAlpha = 1;
+  if (banner) {
+    const a = Math.min(1, banner.t * 4, (2.2 - banner.t) * 3);
+    ctx.globalAlpha = Math.max(0, a);
+    if (banner.big) outlined(banner.txt, W / 2, 640, 110, banner.color);
+    else { rr(60, 196, W - 120, 52, 26); ctx.fillStyle = 'rgba(0,0,0,.65)'; ctx.fill(); outlined(banner.txt, W / 2, 222, 28, banner.color, 'center', W - 150); }
+    ctx.globalAlpha = 1;
+  }
+  for (const c of confetti) { ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(c.r); ctx.fillStyle = c.c; ctx.fillRect(-c.w / 2, -3, c.w, 6); ctx.restore(); }
+}
+function standings() { return [...racers].sort((a, b) => progress(b) - progress(a)); }
+function draw(time) {
+  drawBackground(time);
+  drawTop(time);
+  drawTrack(time);
+  for (const r of racers) drawBall(r);
+  if (phase === 'race' || phase === 'win') {
+    const st = standings();
+    drawNames(st.slice(0, 4).concat(racers.filter(r => r.glow > 0.3 && st.indexOf(r) >= 4)));
+    if (phase === 'race') feed.slice(0, 1).forEach(f => { if (f.t < 4 && !banner) text(f.txt, W / 2, 1050 - 0, 14, f.color, 'center', 700, W - 40); });
+  } else {
+    const best = [...racers].sort((a, b) => b.power - a.power)[0]; if (best && best.power > 0) drawNames([best]);
+  }
+  if (phase === 'lobby') drawLobbyPanel(time);
+  if (phase === 'win') drawWinner(time);
+  drawBoards();
+  drawFloaters();
+  if (LIVE && !(wsOK && ttState === 'connected')) { rr(90, 196, W - 180, 34, 17); ctx.fillStyle = 'rgba(0,0,0,.78)'; ctx.fill(); text(!wsOK ? 'Connecting to game server…' : (Q.has('ws') ? 'Connecting…' : 'Waiting for @' + TT_USER + ' to go LIVE…'), W / 2, 213, 16, '#ffd166', 'center', 700, W - 200); }
+}
+
+// ---------------- Sound (tiny synth, off by default) ----------------
+let actx = null, soundOn = Q.get('sound') === '1';
+function sfx(kind) {
+  if (!soundOn) return;
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    const notes = { tick: [[880, .08]], go: [[660, .1], [990, .25]], gift: [[1200, .06], [1600, .08]], finish: [[523, .1], [659, .1], [784, .2]], win: [[523, .12], [659, .12], [784, .12], [1047, .35]] }[kind] || [];
+    let t = actx.currentTime;
+    for (const [f, d] of notes) { const o = actx.createOscillator(), g = actx.createGain(); o.type = 'triangle'; o.frequency.value = f; g.gain.setValueAtTime(.12, t); g.gain.exponentialRampToValueAtTime(.001, t + d); o.connect(g).connect(actx.destination); o.start(t); o.stop(t + d + .02); t += d * 0.8; }
+  } catch (e) {}
+}
+
+// ---------------- Live connection (WebSocket) ----------------
+// Accepts the event format of our own server.js AND of tools that forward
+// TikTok LIVE events in the common {event, data} shape (e.g. TikFinity's WebSocket).
+let wsOK = false, ttState = 'waiting', ttMsg = '';
+const pendingStreaks = {};
+function handleLive(msg) {
+  const ev = msg.event || msg.type; const d = msg.data || msg;
+  const u = d.user || d;
+  const id = String(u.uniqueId || u.userId || d.uniqueId || d.userId || 'anon');
+  const name = u.nickname || d.nickname || id;
+  const avatar = d.profilePictureUrl || u.profilePictureUrl || (u.profilePicture && u.profilePicture.url && u.profilePicture.url[0]) || null;
+  if (ev === 'status') { ttState = d.state; ttMsg = d.message || ''; document.getElementById('connInfo').textContent = (d.state === 'connected' ? '✅ ' : '⏳ ') + (d.message || d.state); return; }
+  if (ev === 'gift') {
+    const streakable = (d.giftType ?? (d.giftDetails && d.giftDetails.giftType)) === 1;
+    if (streakable && !d.repeatEnd) return; // wait for end of combo
+    const per = d.diamondCount ?? (d.giftDetails && (d.giftDetails.diamondCount ?? d.giftDetails.diamond_count)) ?? 1;
+    const coins = (d.coins != null) ? d.coins : per * (d.repeatCount || 1);
+    onGift(id, name, avatar, coins, d.giftName || (d.giftDetails && d.giftDetails.giftName));
+  } else if (ev === 'like') onLike(id, name, avatar, d.likeCount || 1);
+  else if (ev === 'chat' || ev === 'comment') onChat(id, name, avatar);
+  else if (ev === 'follow') onFollow(id, name, avatar);
+  else if (ev === 'social' && /follow/i.test(d.displayType || d.label || '')) onFollow(id, name, avatar);
+}
+function connectWS() {
+  const info = document.getElementById('connInfo');
+  let ws;
+  try { ws = new WebSocket(WS_URL); } catch (e) { setTimeout(connectWS, 3000); return; }
+  ws.onopen = () => { wsOK = true; if (Q.has('ws')) ttState = 'connected'; info.textContent = '✅ Connected to game server, waiting for TikTok…'; };
+  clearInterval(connectWS.ping); connectWS.ping = setInterval(() => { try { ws.readyState === 1 && ws.send('ping'); } catch (e) {} }, 30000);
+  ws.onmessage = e => { try { const m = JSON.parse(e.data); (Array.isArray(m) ? m : [m]).forEach(handleLive); } catch (err) {} };
+  ws.onclose = () => { wsOK = false; ttState = 'waiting'; info.textContent = '⏳ Game server not reachable, retrying…'; setTimeout(connectWS, 3000); };
+  ws.onerror = () => { try { ws.close(); } catch (e) {} };
+}
+
+// ---------------- Demo / simulation ----------------
+const NICKS = ['lily_22','Max','Bella ✨','sophie.k','Adam','Mia','Ben99','Emma','chris_x','Leo','Noah','Zoe','Tom','Ella_','Jake','Ivy','Mike','Luca','Dani_gamer','Anna B.','Pete','Kitty','Sam','Hannah'];
+const GIFTS = [['🌹 Rose', 1], ['💗 Heart', 5], ['🍩 Donut', 30], ['🎉 Party', 99], ['💎 Diamond', 500], ['🦁 Lion', 5000]];
+let auto = !LIVE;
+function simViewer() { const n = NICKS[Math.floor(Math.random() * NICKS.length)]; return { id: 'sim_' + n, name: n }; }
+function simTick() {
+  if (!auto) return;
+  const v = simViewer(), r = Math.random();
+  if (phase === 'lobby') {
+    if (r < 0.32) { const g = Math.random() < 0.7 ? GIFTS[Math.floor(Math.random() * 3)] : GIFTS[3 + Math.floor(Math.random() * (Math.random() < .85 ? 2 : 3))]; onGift(v.id, v.name, null, g[1] * (Math.random() < .3 ? 1 + Math.floor(Math.random() * 5) : 1), g[0]); }
+    else if (r < 0.6) onChat(v.id, v.name, null);
+    else { const x = racers[Math.floor(Math.random() * racers.length)]; if (x && !x.bot) onLike(x.id, x.name, null, 1 + Math.floor(Math.random() * 8)); }
+  } else if (phase === 'race') {
+    if (r < 0.08) { const humans = racers.filter(x => !x.bot && !x.finished); const x = humans[Math.floor(Math.random() * humans.length)]; if (x) onGift(x.id, x.name, null, GIFTS[Math.floor(Math.random() * 4)][1], ''); }
+    else if (r < 0.4) { const x = racers[Math.floor(Math.random() * racers.length)]; if (x && !x.bot) onLike(x.id, x.name, null, 3); }
+    else if (r < 0.45) { const g = GIFTS[Math.floor(Math.random() * 3)]; onGift(v.id, v.name, null, g[1], g[0]); }
+  }
+}
+setInterval(simTick, 900);
+
+// ---------------- Control panel ----------------
+const panel = document.getElementById('panel');
+if (OBS) panel.classList.add('hidden');
+if (LIVE) { document.getElementById('pTitle').textContent = 'Control panel (LIVE mode)'; }
+document.getElementById('gear').onclick = () => panel.classList.toggle('hidden');
+document.getElementById('pClose').onclick = () => panel.classList.add('hidden');
+addEventListener('keydown', e => { if (e.key === 'h' || e.key === 'H') panel.classList.toggle('hidden'); });
+const gb = document.getElementById('giftBtns');
+const syncLayout = () => setTimeout(resize, 0);
+document.getElementById('gear').addEventListener('click', syncLayout); document.getElementById('pClose').addEventListener('click', syncLayout);
+addEventListener('keydown', syncLayout);
+GIFTS.forEach(([n, c]) => { const b = document.createElement('button'); b.textContent = n.split(' ')[0] + ' ' + c + '💎'; b.onclick = () => { const v = curViewer(); onGift(v.id, v.name, null, c, n); }; gb.appendChild(b); });
+function curViewer() { const n = document.getElementById('simName').value.trim() || 'Me'; return { id: 'me_' + n, name: n }; }
+panel.querySelectorAll('[data-act]').forEach(b => b.onclick = () => {
+  const v = curViewer(), a = b.dataset.act;
+  if (a === 'like') onLike(v.id, v.name, null, 5); else if (a === 'chat') onChat(v.id, v.name, null); else onFollow(v.id, v.name, null);
+});
+const autoBtn = document.getElementById('autoBtn');
+function syncAuto() { autoBtn.textContent = '🤖 Auto viewers: ' + (auto ? 'ON' : 'OFF'); autoBtn.classList.toggle('on', auto); }
+autoBtn.onclick = () => { auto = !auto; syncAuto(); }; syncAuto();
+const soundBtn = document.getElementById('soundBtn');
+function syncSound() { soundBtn.textContent = (soundOn ? '🔊 Sound: ON' : '🔇 Sound: OFF'); soundBtn.classList.toggle('on', soundOn); }
+soundBtn.onclick = () => { soundOn = !soundOn; syncSound(); sfx('gift'); }; syncSound();
+document.getElementById('skipBtn').onclick = nextPhase;
+let resetArm = 0;
+document.getElementById('resetBtn').onclick = e => {
+  if (Date.now() - resetArm < 3000) { DB = { players: {}, rounds: 0 }; save(); e.target.textContent = '✅ Cleared'; setTimeout(() => e.target.textContent = '🗑 Reset board', 1500); }
+  else { resetArm = Date.now(); e.target.textContent = '❗ Sure? Tap again'; setTimeout(() => e.target.textContent = '🗑 Reset board', 3000); }
+};
+const ttIn = document.getElementById('ttUser'); ttIn.value = TT_USER || (function () { try { return localStorage.getItem('mr_user') || ''; } catch (e) { return ''; } })();
+document.getElementById('goLive').onclick = () => {
+  const u = ttIn.value.replace(/^@/, '').trim(); if (!u) { ttIn.focus(); return; }
+  try { localStorage.setItem('mr_user', u); } catch (e) {}
+  if (!/^https?:$/.test(location.protocol) || /claude\.ai|claudeusercontent/.test(location.hostname)) { document.getElementById('connInfo').textContent = 'LIVE mode works on your own game server link (see the guide), not in this preview.'; return; }
+  location.search = '?user=' + encodeURIComponent(u);
+};
+// keep the screen awake while streaming (iPad / phone)
+let wakeLock = null;
+async function keepAwake() { try { if ('wakeLock' in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => wakeLock = null); } } catch (e) {} }
+addEventListener('pointerdown', keepAwake); document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
+if (LIVE) connectWS();
+
+// ---------------- Main loop ----------------
+startLobby();
+resize();
+if (Q.get('ff')) { let acc = 0; for (let k = 0; k < +Q.get('ff') * 30; k++) { update(1 / 30); acc += 1 / 30; if (acc > 0.9) { acc = 0; simTick(); } } }
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  update(dt); draw(now / 1000);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+window.__game = { onGift, onLike, onChat, onFollow, nextPhase, get phase() { return phase; }, get racers() { return racers; } };
+})();
+</script>
+</body>
+</html>
