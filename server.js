@@ -12,8 +12,28 @@ const DIR = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 8787;
 const PAGE = fs.readFileSync(path.join(DIR, 'index.html'));
 
+const LOG = [];
+const log = m => { const line = new Date().toISOString().slice(11, 19) + ' ' + m; console.log(line); LOG.push(line); if (LOG.length > 60) LOG.shift(); };
+process.on('uncaughtException', e => log('uncaught: ' + (e?.stack || e)));
+process.on('unhandledRejection', e => log('unhandled: ' + (e?.stack || e)));
+
 const server = http.createServer((req, res) => {
-  if (req.url.startsWith('/health')) { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end('ok'); }
+  const u = new URL(req.url, 'http://x');
+  if (u.pathname === '/health') { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end('ok'); }
+  if (u.pathname === '/status') {
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+    const r = [...rooms.values()].map(x => `@${x.user}: ${x.state} – ${x.message} (pages: ${x.clients.size})`);
+    return res.end(['Marble Rush server OK', '', 'Rooms:', ...(r.length ? r : ['(none)']), '', 'Log:', ...LOG].join('\n'));
+  }
+  if (u.pathname === '/events') { // Server-Sent Events fallback (when WebSocket is blocked)
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no' });
+    res.write('retry: 3000\n\n');
+    const client = { readyState: 1, send: m => res.write('data: ' + m + '\n\n') };
+    const ka = setInterval(() => res.write(': ka\n\n'), 20000);
+    const done = join(client, u.searchParams.get('user'));
+    req.on('close', () => { clearInterval(ka); client.readyState = 3; done && done(); });
+    return;
+  }
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(PAGE);
 });
@@ -28,7 +48,7 @@ function broadcast(room, event, data) {
 }
 function setStatus(room, state, message) {
   room.state = state; room.message = message;
-  console.log(`[@${room.user}] ${state}: ${message}`);
+  log(`[@${room.user}] ${state}: ${message}`);
   broadcast(room, 'status', { state, message });
 }
 const who = d => ({ uniqueId: d.uniqueId, nickname: d.nickname || d.uniqueId, profilePictureUrl: d.profilePictureUrl });
@@ -66,27 +86,33 @@ function connectRoom(room) {
   });
 }
 
-const wss = new WebSocketServer({ server, path: '/ws' });
-wss.on('connection', (ws, req) => {
-  const user = clean(new URL(req.url, 'http://x').searchParams.get('user'));
-  if (!user) { ws.send(JSON.stringify({ event: 'status', data: { state: 'error', message: 'Add ?user=YOUR_TIKTOK_NAME to the link' } })); return ws.close(); }
+function join(ws, rawUser) {
+  const user = clean(rawUser);
+  if (!user) { ws.send(JSON.stringify({ event: 'status', data: { state: 'error', message: 'Add ?user=YOUR_TIKTOK_NAME to the link' } })); return null; }
   let room = rooms.get(user);
   if (!room) { room = { user, clients: new Set(), retry: 0, state: 'new', message: '' }; rooms.set(user, room); }
   clearTimeout(room.closeTimer);
   room.clients.add(ws);
   if (room.state === 'new' || (!room.tiktok && !room.retryTimer)) connectRoom(room);
   else ws.send(JSON.stringify({ event: 'status', data: { state: room.state, message: room.message } }));
-  ws.on('message', () => {}); // keep-alive pings
-  ws.on('close', () => {
+  return () => {
     room.clients.delete(ws);
     if (!room.clients.size) room.closeTimer = setTimeout(() => {
       if (room.clients.size) return;
       clearTimeout(room.retryTimer);
       try { room.tiktok?.disconnect(); } catch (e) {}
       rooms.delete(user);
-      console.log(`[@${user}] no game pages open, stopped.`);
+      log(`[@${user}] no game pages open, stopped.`);
     }, 120000);
-  });
+  };
+}
+const wss = new WebSocketServer({ server, path: '/ws' });
+wss.on('connection', (ws, req) => {
+  const done = join(ws, new URL(req.url, 'http://x').searchParams.get('user'));
+  if (!done) return ws.close();
+  ws.on('message', () => {}); // keep-alive pings
+  ws.on('close', done);
+  ws.on('error', e => log('ws error: ' + e.message));
 });
 
-server.listen(PORT, () => console.log(`Marble Rush is running on port ${PORT}. Open /?user=YOUR_TIKTOK_NAME`));
+server.listen(PORT, () => log(`Marble Rush is running on port ${PORT}. Open /?user=YOUR_TIKTOK_NAME`));

@@ -669,14 +669,24 @@ function handleLive(msg) {
   else if (ev === 'follow') onFollow(id, name, avatar);
   else if (ev === 'social' && /follow/i.test(d.displayType || d.label || '')) onFollow(id, name, avatar);
 }
+let wsFails = 0;
+function connectSSE() {
+  const info = document.getElementById('connInfo');
+  const es = new EventSource('/events?user=' + encodeURIComponent(TT_USER));
+  es.onopen = () => { wsOK = true; info.textContent = '✅ Connected to game server, waiting for TikTok…'; };
+  es.onmessage = e => { try { const m = JSON.parse(e.data); (Array.isArray(m) ? m : [m]).forEach(handleLive); } catch (err) {} };
+  es.onerror = () => { wsOK = false; ttState = 'waiting'; info.textContent = '⏳ Game server not reachable, retrying…'; };
+}
 function connectWS() {
   const info = document.getElementById('connInfo');
-  let ws;
+  if (!Q.has('ws') && wsFails >= 2 && window.EventSource) { connectSSE(); return; }
+  let ws, opened = false;
   try { ws = new WebSocket(WS_URL); } catch (e) { setTimeout(connectWS, 3000); return; }
   ws.onopen = () => { wsOK = true; if (Q.has('ws')) ttState = 'connected'; info.textContent = '✅ Connected to game server, waiting for TikTok…'; };
   clearInterval(connectWS.ping); connectWS.ping = setInterval(() => { try { ws.readyState === 1 && ws.send('ping'); } catch (e) {} }, 30000);
   ws.onmessage = e => { try { const m = JSON.parse(e.data); (Array.isArray(m) ? m : [m]).forEach(handleLive); } catch (err) {} };
-  ws.onclose = () => { wsOK = false; ttState = 'waiting'; info.textContent = '⏳ Game server not reachable, retrying…'; setTimeout(connectWS, 3000); };
+  ws.addEventListener('open', () => { opened = true; wsFails = 0; });
+  ws.onclose = () => { if (!opened) wsFails++; wsOK = false; ttState = 'waiting'; info.textContent = '⏳ Game server not reachable, retrying…'; setTimeout(connectWS, 3000); };
   ws.onerror = () => { try { ws.close(); } catch (e) {} };
 }
 
